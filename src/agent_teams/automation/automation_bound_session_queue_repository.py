@@ -50,7 +50,9 @@ class AutomationBoundSessionQueueRepository:
                     run_id                 TEXT UNIQUE,
                     status                 TEXT NOT NULL,
                     start_attempts         INTEGER NOT NULL DEFAULT 0,
+                    resume_attempts        INTEGER NOT NULL DEFAULT 0,
                     next_attempt_at        TEXT NOT NULL,
+
                     last_error             TEXT,
                     created_at             TEXT NOT NULL,
                     updated_at             TEXT NOT NULL,
@@ -76,6 +78,16 @@ class AutomationBoundSessionQueueRepository:
                 ON automation_bound_session_queue(automation_project_id, created_at DESC)
                 """
             )
+            columns = {
+                str(row["name"])
+                for row in self._conn.execute(
+                    "PRAGMA table_info(automation_bound_session_queue)"
+                ).fetchall()
+            }
+            if "resume_attempts" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE automation_bound_session_queue ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0"
+                )
 
         run_sqlite_write_with_retry(
             conn=self._conn,
@@ -109,13 +121,14 @@ class AutomationBoundSessionQueueRepository:
                     run_id,
                     status,
                     start_attempts,
+                    resume_attempts,
                     next_attempt_at,
                     last_error,
                     created_at,
                     updated_at,
                     completed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._to_row(record),
             ),
@@ -152,6 +165,7 @@ class AutomationBoundSessionQueueRepository:
                     run_id=?,
                     status=?,
                     start_attempts=?,
+                    resume_attempts=?,
                     next_attempt_at=?,
                     last_error=?,
                     updated_at=?,
@@ -171,6 +185,7 @@ class AutomationBoundSessionQueueRepository:
                     record.run_id,
                     record.status.value,
                     record.start_attempts,
+                    record.resume_attempts,
                     record.next_attempt_at.isoformat(),
                     record.last_error,
                     record.updated_at.isoformat(),
@@ -364,6 +379,7 @@ class AutomationBoundSessionQueueRepository:
             record.run_id,
             record.status.value,
             record.start_attempts,
+            record.resume_attempts,
             record.next_attempt_at.isoformat(),
             record.last_error,
             record.created_at.isoformat(),
@@ -388,6 +404,7 @@ class AutomationBoundSessionQueueRepository:
             run_id=str(row["run_id"]) if row["run_id"] is not None else None,
             status=AutomationBoundSessionQueueStatus(str(row["status"])),
             start_attempts=int(row["start_attempts"] or 0),
+            resume_attempts=int(row["resume_attempts"] or 0),
             next_attempt_at=datetime.fromisoformat(str(row["next_attempt_at"])),
             last_error=str(row["last_error"])
             if row["last_error"] is not None

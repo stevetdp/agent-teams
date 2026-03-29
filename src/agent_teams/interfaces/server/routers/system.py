@@ -42,6 +42,7 @@ from agent_teams.interfaces.server.deps import (
     get_notification_settings_service,
     get_orchestration_settings_service,
     get_proxy_config_service,
+    get_skill_hub_config_service,
     get_skills_config_reload_service,
     get_ui_language_settings_service,
     get_web_config_service,
@@ -71,6 +72,7 @@ from agent_teams.providers.model_connectivity import (
     ModelConnectivityProbeRequest,
     ModelConnectivityProbeResult,
 )
+from agent_teams.skills import SkillHubConfigCatalog, SkillHubConfigOptions, SkillHubConfigService
 from agent_teams.skills.config_reload_service import SkillsConfigReloadService
 
 router = APIRouter(prefix="/system", tags=["System"])
@@ -322,6 +324,27 @@ def save_web_config(
 ) -> dict[str, str]:
     try:
         service.save_web_config(req)
+        return {"status": "ok"}
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.get("/configs/skillhub", response_model=SkillHubConfigOptions)
+def get_skill_hub_config(
+    service: SkillHubConfigService = Depends(get_skill_hub_config_service),
+) -> SkillHubConfigOptions:
+    return service.get_skill_hub_options()
+
+
+@router.put("/configs/skillhub")
+def save_skill_hub_config(
+    req: SkillHubConfigCatalog,
+    service: SkillHubConfigService = Depends(get_skill_hub_config_service),
+) -> dict[str, str]:
+    try:
+        service.save_skill_hub_config(req)
         return {"status": "ok"}
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

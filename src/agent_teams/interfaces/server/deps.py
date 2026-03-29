@@ -16,6 +16,7 @@ from agent_teams.external_agents import ExternalAgentConfigService
 from agent_teams.automation import AutomationService
 from agent_teams.env.proxy_config_service import ProxyConfigService
 from agent_teams.env.web_config_service import WebConfigService
+from agent_teams.skills import SkillHubConfigService
 from agent_teams.interfaces.server.config_status_service import ConfigStatusService
 from agent_teams.interfaces.server.container import ServerContainer
 from agent_teams.interfaces.server.ui_language_service import UiLanguageSettingsService
@@ -121,6 +122,10 @@ def get_environment_variable_service(request: Request) -> EnvironmentVariableSer
 
 def get_web_config_service(request: Request) -> WebConfigService:
     return get_container(request).web_config_service
+
+
+def get_skill_hub_config_service(request: Request) -> SkillHubConfigService:
+    return get_container(request).skill_hub_config_service
 
 
 def get_external_agent_config_service(request: Request) -> ExternalAgentConfigService:

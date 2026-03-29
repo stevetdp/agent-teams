@@ -100,6 +100,10 @@ export async function fetchWebConfig() {
     return requestJson('/api/system/configs/web', undefined, 'Failed to fetch web config');
 }
 
+export async function fetchSkillHubConfig() {
+    return requestJson('/api/system/configs/skillhub', undefined, 'Failed to fetch skill hub config');
+}
+
 export async function fetchGitHubConfig() {
     return requestJson('/api/system/configs/github', undefined, 'Failed to fetch GitHub config');
 }
@@ -215,6 +219,18 @@ export async function saveWebConfig(config) {
             body: JSON.stringify(config),
         },
         'Failed to save web config',
+    );
+}
+
+export async function saveSkillHubConfig(config) {
+    return requestJson(
+        '/api/system/configs/skillhub',
+        {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(config),
+        },
+        'Failed to save skill hub config',
     );
 }
 

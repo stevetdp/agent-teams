@@ -16,6 +16,7 @@ from agent_teams.env import (
 from agent_teams.logger import get_logger
 from agent_teams.mcp.mcp_models import McpConfigScope, McpServerSpec
 from agent_teams.mcp.mcp_registry import McpRegistry
+from agent_teams.mcp.mcp_status_models import McpLoadStatus
 from agent_teams.paths import get_app_config_dir
 
 from agent_teams.trace import trace_span
@@ -43,6 +44,7 @@ class McpConfigManager:
     ) -> None:
         self._app_config_dir: Path = app_config_dir.expanduser().resolve()
         self._user_home_dir: Path | None = user_home_dir
+        self._last_load_status = McpLoadStatus()
 
     def load_registry(self) -> McpRegistry:
         ensure_app_config_bootstrap(self._app_config_dir)
@@ -57,13 +59,28 @@ class McpConfigManager:
                 extra_env_files=(self._app_config_dir / _ENV_FILE_NAME,),
             )
             proxy_env = apply_proxy_env_to_process_env(merged_env)
-            for spec in _load_specs_from_file(
-                file_path=self._app_config_dir / _MCP_FILE_NAME,
-                source=McpConfigScope.APP,
-                proxy_env=proxy_env,
-            ):
+            error_message: str | None = None
+            try:
+                specs = _load_specs_from_file(
+                    file_path=self._app_config_dir / _MCP_FILE_NAME,
+                    source=McpConfigScope.APP,
+                    proxy_env=proxy_env,
+                )
+            except Exception as exc:
+                logger.warning("Failed to load %s: %s", _MCP_FILE_NAME, exc)
+                error_message = str(exc)
+                specs = ()
+            for spec in specs:
                 merged_specs[spec.name] = spec
+            self._last_load_status = McpLoadStatus(
+                loaded=error_message is None,
+                servers=tuple(sorted(merged_specs.keys())),
+                error=error_message,
+            )
             return McpRegistry(tuple(merged_specs.values()))
+
+    def get_last_load_status(self) -> McpLoadStatus:
+        return self._last_load_status
 
 
 def _load_specs_from_file(
@@ -78,11 +95,7 @@ def _load_specs_from_file(
         if not file_path.exists():
             return ()
 
-        try:
-            payload = _load_json_object(file_path)
-        except Exception as exc:
-            logger.warning("Failed to load %s: %s", file_path.name, exc)
-            return ()
+        payload = _load_json_object(file_path)
 
         maybe_servers = payload.get("mcpServers", payload)
         if not isinstance(maybe_servers, dict):

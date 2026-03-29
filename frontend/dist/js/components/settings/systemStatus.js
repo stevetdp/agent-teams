@@ -54,6 +54,16 @@ export async function loadMcpStatusPanel() {
         }
 
         const servers = Array.isArray(status.mcp?.servers) ? status.mcp.servers : [];
+        const mcpError = typeof status.mcp?.error === 'string' ? status.mcp.error : '';
+        if (mcpError) {
+            lastLoadedMcpServerViews = [];
+            collapsedMcpServers.clear();
+            mcpStatus.innerHTML = renderEmptyState(
+                t('settings.system.mcp_load_failed'),
+                formatMessage('settings.system.mcp_load_failed_copy', { error: mcpError }),
+            );
+            return;
+        }
         if (servers.length === 0) {
             lastLoadedMcpServerViews = [];
             collapsedMcpServers.clear();

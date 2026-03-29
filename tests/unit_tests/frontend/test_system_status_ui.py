@@ -150,6 +150,60 @@ console.log(JSON.stringify({
     ]
 
 
+def test_mcp_status_panel_shows_load_failure_from_config_status(
+    tmp_path: Path,
+) -> None:
+    payload = _run_system_status_script(
+        tmp_path=tmp_path,
+        mock_api_source="""
+const status = {
+    mcp: {
+        servers: [],
+        error: 'Invalid JSON in ~/.agent-teams/mcp.json',
+    },
+    skills: {
+        skills: [],
+    },
+};
+
+export async function fetchConfigStatus() {
+    globalThis.__fetchConfigStatusCalls += 1;
+    return status;
+}
+
+export async function fetchMcpServerTools(serverName) {
+    globalThis.__toolFetchCalls.push(serverName);
+    return { source: 'project', transport: 'stdio', tools: [] };
+}
+
+export async function reloadMcpConfig() {
+    globalThis.__reloadMcpCalls += 1;
+    return { status: 'ok' };
+}
+
+export async function reloadSkillsConfig() {
+    globalThis.__reloadSkillsCalls += 1;
+    return { status: 'ok' };
+}
+""".strip(),
+        runner_source="""
+const { bindSystemStatusHandlers, loadMcpStatusPanel } = await import('./systemStatus.mjs');
+installGlobals(createElements());
+bindSystemStatusHandlers();
+await loadMcpStatusPanel();
+console.log(JSON.stringify({
+    html: document.getElementById('mcp-status').innerHTML,
+    toolFetchCalls: globalThis.__toolFetchCalls,
+}));
+""".strip(),
+    )
+
+    html = cast(str, payload["html"])
+    assert "MCP failed to load" in html
+    assert "Invalid JSON in ~/.agent-teams/mcp.json" in html
+    assert payload["toolFetchCalls"] == []
+
+
 def test_mcp_status_panel_shows_loading_shell_before_tools_finish(
     tmp_path: Path,
 ) -> None:
@@ -453,6 +507,8 @@ export function showToast(payload) {
 const translations = {
     "settings.system.no_mcp": "No MCP servers loaded",
     "settings.system.no_mcp_copy": "Add or enable a server, then reload to refresh the runtime view.",
+    "settings.system.mcp_load_failed": "MCP failed to load",
+    "settings.system.mcp_load_failed_copy": "The MCP config could not be loaded: {error}",
     "settings.system.no_skills": "No skills loaded",
     "settings.system.no_skills_copy": "Reload after updating the configured skill directories.",
     "settings.system.ready_state": "Ready",

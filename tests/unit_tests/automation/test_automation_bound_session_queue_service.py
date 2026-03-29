@@ -5,8 +5,10 @@ from pathlib import Path
 from typing import cast
 
 from agent_teams.automation import (
+    AutomationBoundSessionQueueRecord,
     AutomationBoundSessionQueueRepository,
     AutomationBoundSessionQueueService,
+    AutomationBoundSessionQueueStatus,
     AutomationDeliveryService,
     AutomationDeliveryEvent,
     AutomationFeishuBinding,
@@ -30,17 +32,43 @@ from agent_teams.sessions.session_models import ProjectKind, SessionRecord
 class _FakeSessionLookup:
     def __init__(self, sessions: dict[str, SessionRecord]) -> None:
         self._sessions = sessions
+        self.created_sessions: list[SessionRecord] = []
 
     def get_session(self, session_id: str) -> SessionRecord:
         if session_id not in self._sessions:
             raise KeyError(session_id)
         return self._sessions[session_id]
 
+    def create_session(
+        self,
+        *,
+        workspace_id: str,
+        metadata: dict[str, str] | None = None,
+        project_kind: ProjectKind = ProjectKind.WORKSPACE,
+        project_id: str | None = None,
+        session_mode=None,
+        normal_root_role_id: str | None = None,
+        orchestration_preset_id: str | None = None,
+    ) -> SessionRecord:
+        _ = (session_mode, normal_root_role_id, orchestration_preset_id)
+        session = SessionRecord(
+            session_id=f"session-created-{len(self.created_sessions) + 1}",
+            workspace_id=workspace_id,
+            project_kind=project_kind,
+            project_id=project_id,
+            metadata={} if metadata is None else dict(metadata),
+        )
+        self._sessions[session.session_id] = session
+        self.created_sessions.append(session)
+        return session
+
 
 class _FakeRunService:
     def __init__(self) -> None:
         self.created_intents: list[IntentInput] = []
         self.started_run_ids: list[str] = []
+        self.resumed_run_ids: list[str] = []
+        self.resume_error: str | None = None
 
     def create_detached_run(self, intent: IntentInput) -> tuple[str, str]:
         self.created_intents.append(intent)
@@ -48,6 +76,12 @@ class _FakeRunService:
 
     def ensure_run_started(self, run_id: str) -> None:
         self.started_run_ids.append(run_id)
+
+    def resume_run(self, run_id: str) -> str:
+        if self.resume_error is not None:
+            raise RuntimeError(self.resume_error)
+        self.resumed_run_ids.append(run_id)
+        return run_id
 
 
 class _FakeDeliveryService:
@@ -138,6 +172,7 @@ def _build_service(
     _FakeDeliveryService,
     _FakeFeishuClient,
     _FakeProjectRepository,
+    _FakeSessionLookup,
 ]:
     db_path = tmp_path / "automation-bound-session-queue.db"
     project = _build_project()
@@ -147,18 +182,19 @@ def _build_service(
     delivery_service = _FakeDeliveryService()
     feishu_client = _FakeFeishuClient()
     project_repo = _FakeProjectRepository(project)
+    session_lookup = _FakeSessionLookup(
+        {
+            "session-1": SessionRecord(
+                session_id="session-1",
+                workspace_id="default",
+                project_kind=ProjectKind.WORKSPACE,
+                metadata={"title": "Bound Session"},
+            )
+        }
+    )
     service = AutomationBoundSessionQueueService(
         repository=queue_repo,
-        session_lookup=_FakeSessionLookup(
-            {
-                "session-1": SessionRecord(
-                    session_id="session-1",
-                    workspace_id="default",
-                    project_kind=ProjectKind.WORKSPACE,
-                    metadata={"title": "Bound Session"},
-                )
-            }
-        ),
+        session_lookup=session_lookup,
         run_service=run_service,
         run_runtime_repo=run_runtime_repo,
         delivery_service=cast(AutomationDeliveryService, delivery_service),
@@ -174,6 +210,7 @@ def _build_service(
         delivery_service,
         feishu_client,
         project_repo,
+        session_lookup,
     )
 
 
@@ -188,6 +225,7 @@ def test_materialize_execution_starts_in_bound_session_when_idle(
         delivery_service,
         feishu_client,
         _project_repo,
+        _session_lookup,
     ) = _build_service(tmp_path)
 
     handle = service.materialize_execution(project=_build_project(), reason="schedule")
@@ -224,6 +262,7 @@ def test_materialize_execution_queues_when_bound_session_is_busy(
         _delivery_service,
         feishu_client,
         _project_repo,
+        _session_lookup,
     ) = _build_service(tmp_path)
     run_runtime_repo.upsert(
         RunRuntimeRecord(
@@ -273,6 +312,7 @@ def test_process_pending_starts_queued_run_after_bound_session_becomes_idle(
         delivery_service,
         _feishu_client,
         project_repo,
+        _session_lookup,
     ) = _build_service(tmp_path)
     _ = run_runtime_repo.upsert(
         RunRuntimeRecord(
@@ -310,6 +350,35 @@ def test_process_pending_starts_queued_run_after_bound_session_becomes_idle(
     assert project_repo.project.last_run_started_at is not None
 
 
+def test_materialize_execution_creates_clean_session_when_workspace_differs(
+    tmp_path: Path,
+) -> None:
+    (
+        service,
+        queue_repo,
+        _run_runtime_repo,
+        run_service,
+        delivery_service,
+        feishu_client,
+        _project_repo,
+        session_lookup,
+    ) = _build_service(tmp_path)
+    project = _build_project().model_copy(update={"workspace_id": "nightly-issue-dev-2"})
+
+    handle = service.materialize_execution(project=project, reason="schedule")
+
+    assert handle is not None
+    assert handle.session_id == "session-created-1"
+    assert handle.run_id == "run-1"
+    assert handle.queued is False
+    assert len(session_lookup.created_sessions) == 1
+    assert session_lookup.created_sessions[0].workspace_id == "nightly-issue-dev-2"
+    assert queue_repo.count_non_terminal_by_session("session-created-1") == 0
+    assert len(run_service.created_intents) == 1
+    assert delivery_service.register_calls[0]["session_id"] == "session-created-1"
+    assert feishu_client.sent_messages == []
+
+
 def test_materialize_execution_fails_when_bound_session_is_missing(
     tmp_path: Path,
 ) -> None:
@@ -321,6 +390,7 @@ def test_materialize_execution_fails_when_bound_session_is_missing(
         _delivery_service,
         _feishu_client,
         _project_repo,
+        _session_lookup,
     ) = _build_service(tmp_path)
     project = _build_project().model_copy(
         update={
@@ -342,3 +412,113 @@ def test_materialize_execution_fails_when_bound_session_is_missing(
     else:
         raise AssertionError("Expected missing bound session to fail")
     assert run_service.created_intents == []
+
+
+def test_process_pending_auto_resumes_recoverable_failed_run(
+    tmp_path: Path,
+) -> None:
+    (
+        service,
+        queue_repo,
+        run_runtime_repo,
+        run_service,
+        _delivery_service,
+        _feishu_client,
+        _project_repo,
+        _session_lookup,
+    ) = _build_service(tmp_path)
+    project = _build_project()
+    binding = project.delivery_binding
+    assert binding is not None
+    _ = service.materialize_execution(project=project, reason="manual")
+    queued_record = queue_repo.create(
+        AutomationBoundSessionQueueRecord(
+            automation_queue_id="autq_resume_1",
+            automation_project_id="aut_1",
+            automation_project_name="Daily Briefing",
+            session_id="session-1",
+            reason="manual",
+            binding=binding,
+            delivery_events=project.delivery_events,
+            run_config=AutomationRunConfig(),
+            prompt="触发定时任务 “Daily Briefing”：\nSummarize the day.",
+            queue_message="queued",
+            run_id="recoverable-run-1",
+            status=AutomationBoundSessionQueueStatus.WAITING_RESULT,
+        )
+    )
+    _ = run_runtime_repo.upsert(
+        RunRuntimeRecord(
+            run_id="recoverable-run-1",
+            session_id="session-1",
+            status=RunRuntimeStatus.FAILED,
+            phase=RunRuntimePhase.AWAITING_RECOVERY,
+            last_error="network timeout",
+        )
+    )
+
+    progressed = service.process_pending()
+    reloaded = queue_repo.get(queued_record.automation_queue_id)
+
+    assert progressed is True
+    assert run_service.resumed_run_ids == ["recoverable-run-1"]
+    assert reloaded is not None
+    assert reloaded.resume_attempts == 1
+    assert reloaded.status == AutomationBoundSessionQueueStatus.WAITING_RESULT
+    assert reloaded.last_error is None
+
+
+def test_process_pending_retries_resume_with_exponential_backoff(
+    tmp_path: Path,
+) -> None:
+    (
+        service,
+        queue_repo,
+        run_runtime_repo,
+        run_service,
+        _delivery_service,
+        feishu_client,
+        _project_repo,
+        _session_lookup,
+    ) = _build_service(tmp_path)
+    run_service.resume_error = "temporary resume failure"
+    project = _build_project()
+    binding = project.delivery_binding
+    assert binding is not None
+    queued_record = queue_repo.create(
+        AutomationBoundSessionQueueRecord(
+            automation_queue_id="autq_resume_2",
+            automation_project_id="aut_1",
+            automation_project_name="Daily Briefing",
+            session_id="session-1",
+            reason="manual",
+            binding=binding,
+            delivery_events=project.delivery_events,
+            run_config=AutomationRunConfig(),
+            prompt="触发定时任务 “Daily Briefing”：\nSummarize the day.",
+            queue_message="queued",
+            run_id="recoverable-run-2",
+            status=AutomationBoundSessionQueueStatus.WAITING_RESULT,
+            next_attempt_at=datetime(2000, 1, 1, tzinfo=timezone.utc),
+        )
+    )
+    _ = run_runtime_repo.upsert(
+        RunRuntimeRecord(
+            run_id="recoverable-run-2",
+            session_id="session-1",
+            status=RunRuntimeStatus.FAILED,
+            phase=RunRuntimePhase.AWAITING_RECOVERY,
+            last_error="network timeout",
+        )
+    )
+
+    progressed = service.process_pending()
+    reloaded = queue_repo.get(queued_record.automation_queue_id)
+
+    assert progressed is True
+    assert run_service.resumed_run_ids == []
+    assert reloaded is not None
+    assert reloaded.resume_attempts == 1
+    assert reloaded.last_error == "temporary resume failure"
+    assert int((reloaded.next_attempt_at - reloaded.updated_at).total_seconds()) == 10
+    assert feishu_client.sent_messages == []

@@ -56,6 +56,7 @@ export {
     fetchOrchestrationConfig,
     fetchProxyConfig,
     fetchGitHubConfig,
+    fetchSkillHubConfig,
     fetchWebConfig,
     fetchSystemHealth,
     discoverModelCatalog,
@@ -74,8 +75,10 @@ export {
     saveOrchestrationConfig,
     saveProxyConfig,
     saveGitHubConfig,
+    saveSkillHubConfig,
     saveWebConfig,
     saveUiLanguageSettings,
+
     testExternalAgent,
 } from './system.js';
 

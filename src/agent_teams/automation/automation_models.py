@@ -197,6 +197,7 @@ class AutomationBoundSessionQueueRecord(BaseModel):
     run_id: str | None = None
     status: AutomationBoundSessionQueueStatus = AutomationBoundSessionQueueStatus.QUEUED
     start_attempts: int = Field(default=0, ge=0)
+    resume_attempts: int = Field(default=0, ge=0)
     next_attempt_at: datetime = Field(
         default_factory=lambda: datetime.now(tz=timezone.utc)
     )

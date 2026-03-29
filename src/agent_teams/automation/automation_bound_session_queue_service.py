@@ -29,25 +29,42 @@ from agent_teams.sessions.runs.run_models import (
     RuntimePromptConversationContext,
 )
 from agent_teams.sessions.runs.run_runtime_repo import (
+    RunRuntimePhase,
     RunRuntimeRepository,
     RunRuntimeStatus,
 )
-from agent_teams.sessions.session_models import SessionRecord
+from agent_teams.sessions.session_models import ProjectKind, SessionRecord
 
 logger = get_logger(__name__)
 
 _START_MAX_ATTEMPTS = 5
+_RESUME_MAX_ATTEMPTS = 5
 _CLAIM_STALE_AFTER_SECONDS = 60
+_RESUME_INITIAL_DELAY_SECONDS = 10
 
 
 class SessionLookup(Protocol):
     def get_session(self, session_id: str) -> SessionRecord: ...
+
+    def create_session(
+        self,
+        *,
+        workspace_id: str,
+        metadata: dict[str, str] | None = None,
+        project_kind: ProjectKind = ProjectKind.WORKSPACE,
+        project_id: str | None = None,
+        session_mode=None,
+        normal_root_role_id: str | None = None,
+        orchestration_preset_id: str | None = None,
+    ) -> SessionRecord: ...
 
 
 class RunServiceLike(Protocol):
     def create_detached_run(self, intent: IntentInput) -> tuple[str, str]: ...
 
     def ensure_run_started(self, run_id: str) -> None: ...
+
+    def resume_run(self, run_id: str) -> str: ...
 
 
 class FeishuRuntimeConfigLookup(Protocol):
@@ -117,9 +134,32 @@ class AutomationBoundSessionQueueService:
         if runtime_config is None:
             raise RuntimeError("missing_runtime_config")
         try:
-            _ = self._session_lookup.get_session(session_id)
+            session = self._session_lookup.get_session(session_id)
         except KeyError:
             raise RuntimeError(f"missing_bound_session:{session_id}") from None
+        if session.workspace_id != project.workspace_id:
+            session = self._session_lookup.create_session(
+                workspace_id=project.workspace_id,
+                metadata={
+                    "feishu_platform": FEISHU_PLATFORM,
+                    "feishu_tenant_key": binding.tenant_key,
+                    "feishu_chat_id": binding.chat_id,
+                    "feishu_chat_type": binding.chat_type,
+                    "feishu_trigger_id": binding.trigger_id,
+                    "source_kind": "im",
+                    "source_provider": FEISHU_PLATFORM,
+                    "source_label": binding.source_label,
+                    "source_icon": "im",
+                    "title": f"{binding.source_label} - {project.display_name}",
+                    "title_source": "auto",
+                },
+                project_kind=ProjectKind.WORKSPACE,
+                project_id=project.workspace_id,
+                session_mode=project.run_config.session_mode,
+                normal_root_role_id=None,
+                orchestration_preset_id=project.run_config.orchestration_preset_id,
+            )
+            session_id = session.session_id
         active_run_id = self._active_recoverable_run_id(session_id)
         queued_count = self._repository.count_non_terminal_by_session(session_id)
         queued_represents_active_run = (
@@ -221,6 +261,15 @@ class AutomationBoundSessionQueueService:
                 progress = True
                 continue
             if runtime.status == RunRuntimeStatus.FAILED:
+                is_resume_eligible = runtime.phase == RunRuntimePhase.AWAITING_RECOVERY
+                if is_resume_eligible and record.next_attempt_at <= now:
+                    resumed = self._attempt_resume(
+                        record=record, runtime=runtime, now=now
+                    )
+                    progress = resumed or progress
+                    continue
+                if is_resume_eligible:
+                    continue
                 _ = self._repository.update(
                     record.model_copy(
                         update={
@@ -371,6 +420,65 @@ class AutomationBoundSessionQueueService:
             )
         )
 
+    def _attempt_resume(
+        self,
+        *,
+        record: AutomationBoundSessionQueueRecord,
+        runtime: object,
+        now: datetime,
+    ) -> bool:
+        _ = runtime
+        attempts = record.resume_attempts + 1
+        try:
+            if not record.run_id:
+                raise RuntimeError("missing_run_id")
+            self._run_service.resume_run(record.run_id)
+        except Exception as exc:
+            error = str(exc).strip() or "resume_failed"
+            if attempts >= _RESUME_MAX_ATTEMPTS:
+                _ = self._repository.update(
+                    record.model_copy(
+                        update={
+                            "status": AutomationBoundSessionQueueStatus.FAILED,
+                            "resume_attempts": attempts,
+                            "last_error": error,
+                            "completed_at": now,
+                            "updated_at": now,
+                        }
+                    )
+                )
+                self._send_direct_text(
+                    record.binding.trigger_id,
+                    record.binding.chat_id,
+                    _build_resume_failure_message(
+                        project_name=record.automation_project_name,
+                        error=error,
+                    ),
+                )
+                return True
+            _ = self._repository.update(
+                record.model_copy(
+                    update={
+                        "resume_attempts": attempts,
+                        "next_attempt_at": now + _resume_backoff_for_attempt(attempts),
+                        "last_error": error,
+                        "updated_at": now,
+                    }
+                )
+            )
+            return True
+        _ = self._repository.update(
+            record.model_copy(
+                update={
+                    "resume_attempts": attempts,
+                    "next_attempt_at": now + _resume_backoff_for_attempt(attempts),
+                    "last_error": None,
+                    "updated_at": now,
+                }
+            )
+        )
+        return True
+
     def _active_recoverable_run_id(self, session_id: str) -> str | None:
         runtimes = sorted(
             self._run_runtime_repo.list_by_session(session_id),
@@ -484,17 +592,22 @@ def _build_queue_message(*, project_name: str, ahead_count: int) -> str:
 
 def _build_start_failure_message(*, project_name: str, error: str) -> str:
     failure_detail = str(error).strip() or "未知错误。"
-    return f"定时任务 {project_name} 执行失败。\n\n{failure_detail}"
+    return f"定时任务 {project_name} 启动失败。\n\n{failure_detail}"
+
+
+def _build_resume_failure_message(*, project_name: str, error: str) -> str:
+    failure_detail = str(error).strip() or "未知错误。"
+    return f"定时任务 {project_name} 自动恢复失败。\n\n{failure_detail}"
 
 
 def _backoff_for_attempt(attempt: int) -> timedelta:
-    if attempt <= 1:
-        return timedelta(seconds=1)
-    if attempt == 2:
-        return timedelta(seconds=5)
-    if attempt == 3:
-        return timedelta(seconds=15)
-    return timedelta(minutes=1)
+    seconds = _RESUME_INITIAL_DELAY_SECONDS * (2 ** max(attempt - 1, 0))
+    return timedelta(seconds=seconds)
+
+
+def _resume_backoff_for_attempt(attempt: int) -> timedelta:
+    seconds = _RESUME_INITIAL_DELAY_SECONDS * (2 ** max(attempt - 1, 0))
+    return timedelta(seconds=seconds)
 
 
 def _utc_now() -> datetime:

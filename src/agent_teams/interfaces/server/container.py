@@ -40,6 +40,7 @@ from agent_teams.env.github_config_service import GitHubConfigService
 from agent_teams.env.proxy_config_service import ProxyConfigService
 from agent_teams.env.proxy_env import ProxyEnvConfig, sync_proxy_env_to_process_env
 from agent_teams.env.web_config_service import WebConfigService
+from agent_teams.skills import SkillHubConfigService
 from agent_teams.external_agents import (
     ExternalAgentConfigService,
     ExternalAgentSessionRepository,
@@ -122,6 +123,7 @@ from agent_teams.sessions import (
     SessionService,
 )
 from agent_teams.skills.config_reload_service import SkillsConfigReloadService
+from agent_teams.skills.pack_registry import SkillPackRegistry
 from agent_teams.skills.skill_registry import SkillRegistry
 from agent_teams.skills.skill_routing_service import SkillRuntimeService
 from agent_teams.agents.instances.instance_repository import AgentInstanceRepository
@@ -195,6 +197,9 @@ class ServerContainer:
         self.web_config_service: WebConfigService = WebConfigService(
             config_dir=config_dir
         )
+        self.skill_hub_config_service: SkillHubConfigService = SkillHubConfigService(
+            config_dir=config_dir
+        )
         self.github_config_service: GitHubConfigService = GitHubConfigService(
             config_dir=config_dir,
             get_proxy_config=self.proxy_config_service.get_proxy_config,
@@ -223,6 +228,9 @@ class ServerContainer:
         self.mcp_service: McpService = McpService(registry=self.mcp_registry)
         self.skill_registry: SkillRegistry = SkillRegistry.from_config_dirs(
             app_config_dir=config_dir
+        )
+        self.skill_pack_registry: SkillPackRegistry = (
+            SkillPackRegistry.from_config_dirs(app_config_dir=config_dir)
         )
 
         for role in self.role_registry.list_roles():
@@ -655,6 +663,9 @@ class ServerContainer:
             get_mcp_registry=lambda: self.mcp_registry,
             get_skill_registry=lambda: self.skill_registry,
             get_proxy_status=self.proxy_config_service.get_proxy_status,
+            get_mcp_load_status=self.mcp_config_manager.get_last_load_status,
+            get_skill_pack_registry=lambda: self.skill_pack_registry,
+            get_skill_hub_config=self.skill_hub_config_service.get_skill_hub_config,
         )
         self.model_config_service: ModelConfigService = ModelConfigService(
             config_dir=config_dir,
