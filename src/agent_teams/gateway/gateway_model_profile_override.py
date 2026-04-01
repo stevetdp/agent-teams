@@ -15,6 +15,24 @@ from agent_teams.providers.model_header_utils import (
 )
 
 
+def _normalize_acp_model_profile_headers(
+    raw_value: JsonValue | None,
+) -> tuple[ModelRequestHeader, ...]:
+    if raw_value is None:
+        return ()
+    if isinstance(raw_value, dict):
+        shorthand_headers: list[dict[str, JsonValue]] = []
+        for raw_name, raw_header_value in raw_value.items():
+            shorthand_headers.append(
+                {
+                    "name": str(raw_name),
+                    "value": raw_header_value,
+                }
+            )
+        return normalize_model_request_headers_payload(shorthand_headers)
+    return normalize_model_request_headers_payload(raw_value)
+
+
 class GatewayModelProfileOverride(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -53,11 +71,7 @@ class GatewayModelProfileOverride(BaseModel):
         base_url = _pick_str("baseUrl", "base_url")
         api_key = _pick_str("apiKey", "api_key")
         model = _pick_str("model")
-        headers = normalize_model_request_headers_payload(
-            payload.get("headers")
-            if isinstance(payload.get("headers"), list)
-            else payload.get("headers")
-        )
+        headers = _normalize_acp_model_profile_headers(payload.get("headers"))
         if not base_url or not model or (not api_key and not headers):
             raise ValueError(
                 "modelProfileOverride requires model, baseUrl, and apiKey or headers"
