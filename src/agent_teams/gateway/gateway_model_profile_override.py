@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from agent_teams.providers.model_config import (
     DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
     ModelEndpointConfig,
+    ModelRequestHeader,
     ProviderType,
     SamplingConfig,
 )
@@ -19,6 +20,7 @@ class GatewayModelProfileOverride(BaseModel):
     model: str = Field(min_length=1)
     base_url: str = Field(min_length=1)
     api_key: str = Field(min_length=1)
+    headers: tuple[ModelRequestHeader, ...] = ()
     ssl_verify: bool | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -58,12 +60,31 @@ class GatewayModelProfileOverride(BaseModel):
         else:
             ssl_verify = None
 
+        raw_headers = payload.get("header")
+        headers: tuple[ModelRequestHeader, ...] = ()
+        if raw_headers is not None:
+            if not isinstance(raw_headers, dict):
+                raise ValueError("modelProfileOverride.header must be an object")
+            items: list[ModelRequestHeader] = []
+            for raw_name, raw_value in raw_headers.items():
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    raise ValueError(
+                        "modelProfileOverride.header keys must be non-empty strings"
+                    )
+                if not isinstance(raw_value, str) or not raw_value.strip():
+                    raise ValueError(
+                        f"modelProfileOverride.header.{raw_name} must be a non-empty string"
+                    )
+                items.append(ModelRequestHeader(name=raw_name, value=raw_value))
+            headers = tuple(items)
+
         return cls(
             name=_pick_str("name") or "default",
             provider=ProviderType(provider_raw),
             model=model,
             base_url=base_url,
             api_key=api_key,
+            headers=headers,
             ssl_verify=ssl_verify,
             temperature=_pick_number("temperature"),
             top_p=_pick_number("topP", "top_p"),
@@ -97,6 +118,7 @@ class GatewayModelProfileOverride(BaseModel):
             model=self.model,
             base_url=self.base_url,
             api_key=self.api_key,
+            headers=self.headers,
             ssl_verify=self.ssl_verify,
             context_window=self.context_window,
             connect_timeout_seconds=(

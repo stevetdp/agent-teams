@@ -20,7 +20,11 @@ from agent_teams.providers.provider_contracts import (
     LLMRequest,
     MisconfiguredProvider,
 )
-from agent_teams.providers.model_config import ModelEndpointConfig, ProviderType
+from agent_teams.providers.model_config import (
+    ModelEndpointConfig,
+    ModelRequestHeader,
+    ProviderType,
+)
 from agent_teams.providers.provider_factory import create_provider_factory
 from agent_teams.roles.role_models import RoleDefinition
 from agent_teams.roles.role_registry import RoleRegistry
@@ -252,6 +256,9 @@ def test_create_provider_factory_uses_session_override_for_default_profile(
         model="override-model",
         base_url="https://override.example/v1",
         api_key="override-key",
+        headers=(
+            ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+        ),
     )
     monkeypatch.setattr(
         runtime_factory_module,
@@ -296,6 +303,11 @@ def test_create_provider_factory_uses_session_override_for_default_profile(
 
     assert isinstance(provider, EchoProvider)
     assert provider_registry.created_config is override_config
+    created_config = provider_registry.created_config
+    assert created_config is not None
+    assert created_config.headers == (
+        ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+    )
 
 
 @pytest.mark.asyncio

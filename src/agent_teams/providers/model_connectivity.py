@@ -16,9 +16,11 @@ from agent_teams.providers.known_model_context_windows import (
 from agent_teams.providers.model_config import (
     DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
     ModelEndpointConfig,
+    ModelRequestHeader,
     ProviderType,
     SamplingConfig,
 )
+from agent_teams.providers.openai_request_headers import merge_request_headers
 from agent_teams.sessions.runs.runtime_config import RuntimeConfig
 
 
@@ -123,6 +125,7 @@ class ModelDiscoveryResolvedConfig(BaseModel):
     provider: ProviderType
     base_url: str = Field(min_length=1)
     api_key: str = Field(min_length=1)
+    headers: tuple[ModelRequestHeader, ...] = ()
     ssl_verify: bool | None = None
     connect_timeout_seconds: float = Field(gt=0.0, le=300.0)
 
@@ -294,6 +297,7 @@ class ModelConnectivityProbeService:
                 provider=override.provider or ProviderType.OPENAI_COMPATIBLE,
                 base_url=cast(str, override.base_url),
                 api_key=cast(str, override.api_key),
+                headers=(),
                 ssl_verify=override.ssl_verify,
                 connect_timeout_seconds=DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
             )
@@ -303,6 +307,7 @@ class ModelConnectivityProbeService:
             provider=resolved_override.provider or base_config.provider,
             base_url=resolved_override.base_url or base_config.base_url,
             api_key=resolved_override.api_key or base_config.api_key,
+            headers=base_config.headers,
             ssl_verify=(
                 resolved_override.ssl_verify
                 if resolved_override.ssl_verify is not None
@@ -324,6 +329,7 @@ class ModelConnectivityProbeService:
             model=override.model or base_config.model,
             base_url=override.base_url or base_config.base_url,
             api_key=override.api_key or base_config.api_key,
+            headers=base_config.headers,
             ssl_verify=(
                 override.ssl_verify
                 if override.ssl_verify is not None
@@ -398,10 +404,13 @@ class ModelConnectivityProbeService:
         timeout_ms: int,
     ) -> ModelConnectivityProbeResult:
         endpoint = f"{config.base_url.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = merge_request_headers(
+            {
+                "Authorization": f"Bearer {config.api_key}",
+                "Content-Type": "application/json",
+            },
+            config.headers,
+        )
         payload = {
             "model": config.model,
             "messages": [{"role": "user", "content": "reply with pong"}],
@@ -510,10 +519,13 @@ class ModelConnectivityProbeService:
         timeout_ms: int,
     ) -> ModelDiscoveryResult:
         endpoint = f"{config.base_url.rstrip('/')}/models"
-        headers = {
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = merge_request_headers(
+            {
+                "Authorization": f"Bearer {config.api_key}",
+                "Content-Type": "application/json",
+            },
+            config.headers,
+        )
         started = perf_counter()
         checked_at = datetime.now(timezone.utc)
         try:

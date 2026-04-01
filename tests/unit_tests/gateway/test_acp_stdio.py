@@ -23,6 +23,7 @@ from agent_teams.gateway.gateway_session_model_profile_store import (
 )
 from agent_teams.gateway.gateway_session_service import GatewaySessionService
 from agent_teams.media import MediaAssetService, content_parts_from_text
+from agent_teams.providers.model_config import ModelRequestHeader
 from agent_teams.providers.token_usage_repo import RunTokenUsage
 from agent_teams.sessions import SessionService
 from agent_teams.sessions.session_models import SessionRecord
@@ -1691,6 +1692,10 @@ async def test_session_new_stores_model_profile_override_without_persisting_api_
                     "model": "gpt-4.1",
                     "baseUrl": "https://api.openai.com/v1",
                     "apiKey": "sk-secret",
+                    "header": {
+                        "Authorization": "Bearer override-token",
+                        "X-Trace-Id": "trace-123",
+                    },
                     "temperature": 0.2,
                 }
             },
@@ -1721,7 +1726,46 @@ async def test_session_new_stores_model_profile_override_without_persisting_api_
     assert runtime_override.model == "gpt-4.1"
     assert runtime_override.base_url == "https://api.openai.com/v1"
     assert runtime_override.api_key == "sk-secret"
+    assert runtime_override.headers == (
+        ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+        ModelRequestHeader(name="X-Trace-Id", value="trace-123"),
+    )
     assert notifications == []
+
+
+@pytest.mark.asyncio
+async def test_session_new_rejects_invalid_model_profile_override_header(
+    tmp_path: Path,
+) -> None:
+    server, _, _, _ = _build_server(tmp_path)
+
+    response = await server.handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": {
+                "modelProfileOverride": {
+                    "provider": "openai_compatible",
+                    "model": "gpt-4.1",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-secret",
+                    "header": {
+                        "Authorization": "",
+                    },
+                }
+            },
+        }
+    )
+
+    assert response == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+            "code": -32602,
+            "message": "modelProfileOverride.header.Authorization must be a non-empty string",
+        },
+    }
 
 
 def test_acp_trace_messages_require_explicit_env(

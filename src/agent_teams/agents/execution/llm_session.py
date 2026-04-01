@@ -333,6 +333,7 @@ class AgentLlmSession:
             ),
             ssl_verify=self._config.ssl_verify,
             connect_timeout_seconds=self._config.connect_timeout_seconds,
+            request_headers=self._config.headers,
             allowed_mcp_servers=self._allowed_mcp_servers,
             allowed_skills=self._allowed_skills,
             tool_registry=self._tool_registry,

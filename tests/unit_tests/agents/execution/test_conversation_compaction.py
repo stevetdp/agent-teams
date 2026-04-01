@@ -16,7 +16,11 @@ from agent_teams.agents.execution.conversation_compaction import (
     DefaultConversationCompactionStrategy,
 )
 from agent_teams.agents.execution.message_repository import MessageRepository
-from agent_teams.providers.model_config import LlmRetryConfig, ModelEndpointConfig
+from agent_teams.providers.model_config import (
+    LlmRetryConfig,
+    ModelEndpointConfig,
+    ModelRequestHeader,
+)
 from agent_teams.sessions.session_history_marker_models import SessionHistoryMarkerType
 from agent_teams.sessions.session_history_marker_repository import (
     SessionHistoryMarkerRepository,
@@ -224,3 +228,73 @@ def test_compaction_prompt_section_ignores_summaries_before_latest_clear(
         )
         == ""
     )
+
+
+def test_build_model_passes_request_headers_to_openai_client(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, object] = {}
+    sentinel_http_client = object()
+
+    class _FakeAsyncOpenAIClient:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    class _FakeOpenAIProvider:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    db_path = tmp_path / "conversation_compaction_build_model.db"
+    marker_repo = SessionHistoryMarkerRepository(db_path)
+    service = ConversationCompactionService(
+        config=ModelEndpointConfig(
+            model="gpt-test",
+            base_url="https://example.test/v1",
+            api_key="secret",
+            headers=(
+                ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+                ModelRequestHeader(name="X-Trace-Id", value="trace-123"),
+            ),
+        ),
+        retry_config=LlmRetryConfig(),
+        message_repo=MessageRepository(
+            db_path,
+            session_history_marker_repo=marker_repo,
+        ),
+        session_history_marker_repo=marker_repo,
+    )
+
+    monkeypatch.setattr(
+        compaction_module,
+        "build_llm_http_client",
+        lambda **_kwargs: sentinel_http_client,
+    )
+    monkeypatch.setattr(compaction_module, "AsyncOpenAI", _FakeAsyncOpenAIClient)
+    monkeypatch.setattr(compaction_module, "OpenAIProvider", _FakeOpenAIProvider)
+    monkeypatch.setattr(
+        compaction_module,
+        "OpenAIChatModel",
+        lambda model_name, provider, profile=None: (
+            captured.update(
+                {
+                    "model_name": model_name,
+                    "provider": provider,
+                    "profile": profile,
+                }
+            )
+            or object()
+        ),
+    )
+
+    _ = service._build_model()
+
+    provider = captured["provider"]
+    assert isinstance(provider, _FakeOpenAIProvider)
+    openai_client = provider.kwargs["openai_client"]
+    assert isinstance(openai_client, _FakeAsyncOpenAIClient)
+    assert openai_client.kwargs["http_client"] is sentinel_http_client
+    assert openai_client.kwargs["default_headers"] == {
+        "Authorization": "Bearer override-token",
+        "X-Trace-Id": "trace-123",
+    }

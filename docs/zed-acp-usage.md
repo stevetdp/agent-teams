@@ -196,6 +196,8 @@ Once the MCP server is active in Zed, `agent-teams` can receive it from ACP sess
 
 When Zed supplies `cwd` on ACP session setup, `agent-teams` resolves it to an absolute workspace root. `session/new.cwd` binds the new internal session to that workspace. `session/load.cwd` reuses the same workspace when it points at the current root, or rebinds the loaded session to a different workspace when no active or recoverable run is attached.
 
+If the ACP host sends `modelProfileOverride.header`, the field is optional and must be an object such as `{"Authorization":"Bearer override-token","X-Trace-Id":"trace-123"}`. Those headers are applied only to that gateway session's downstream LLM requests, and custom values may override the default `Authorization` header.
+
 For Context7 specifically, prefer a custom context server entry such as:
 
 ```json

@@ -9,6 +9,7 @@ from agent_teams.agents.execution import (
     coordination_agent_builder as coordination_agent,
 )
 from agent_teams.mcp.mcp_registry import McpRegistry
+from agent_teams.providers.model_config import ModelRequestHeader
 from agent_teams.skills.skill_registry import SkillRegistry
 from agent_teams.tools.registry import ToolRegistry, ToolResolutionContext
 
@@ -104,6 +105,15 @@ def test_build_coordination_agent_passes_proxy_http_client(
         captured["ssl_verify"] = ssl_verify
         return sentinel_client
 
+    class _FakeAsyncOpenAIClient:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    def _fake_async_openai(**kwargs: object) -> _FakeAsyncOpenAIClient:
+        client = _FakeAsyncOpenAIClient(**kwargs)
+        captured["openai_client"] = client
+        return client
+
     def _fake_openai_provider(**kwargs: object) -> _FakeOpenAIProvider:
         provider = _FakeOpenAIProvider(**kwargs)
         captured["provider"] = provider
@@ -129,6 +139,7 @@ def test_build_coordination_agent_passes_proxy_http_client(
         "build_llm_http_client",
         _fake_build_llm_http_client,
     )
+    monkeypatch.setattr(coordination_agent, "AsyncOpenAI", _fake_async_openai)
     monkeypatch.setattr(
         coordination_agent,
         "OpenAIProvider",
@@ -152,14 +163,25 @@ def test_build_coordination_agent_passes_proxy_http_client(
         system_prompt="system",
         allowed_tools=("dispatch_task",),
         connect_timeout_seconds=22.0,
+        request_headers=(
+            ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+            ModelRequestHeader(name="X-Trace-Id", value="trace-123"),
+        ),
         tool_registry=cast(ToolRegistry, fake_tool_registry),
     )
 
     provider = captured["provider"]
     assert isinstance(provider, _FakeOpenAIProvider)
-    assert provider.kwargs["base_url"] == "https://example.test/v1"
-    assert provider.kwargs["api_key"] == "secret"
-    assert provider.kwargs["http_client"] is sentinel_client
+    openai_client = captured["openai_client"]
+    assert isinstance(openai_client, _FakeAsyncOpenAIClient)
+    assert openai_client.kwargs["base_url"] == "https://example.test/v1"
+    assert openai_client.kwargs["api_key"] == "secret"
+    assert openai_client.kwargs["http_client"] is sentinel_client
+    assert openai_client.kwargs["default_headers"] == {
+        "Authorization": "Bearer override-token",
+        "X-Trace-Id": "trace-123",
+    }
+    assert provider.kwargs["openai_client"] is openai_client
     assert captured["connect_timeout_seconds"] == 22.0
     assert captured["ssl_verify"] is None
     assert fake_tool_registry.required == ("dispatch_task",)

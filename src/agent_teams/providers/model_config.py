@@ -29,6 +29,20 @@ class SamplingConfig(BaseModel):
     top_k: int | None = Field(default=None, ge=1)
 
 
+class ModelRequestHeader(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    value: str = Field(min_length=1)
+
+    @field_validator("name", "value", mode="before")
+    @classmethod
+    def _normalize_header_fields(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
 class ModelEndpointConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -36,6 +50,7 @@ class ModelEndpointConfig(BaseModel):
     model: str = Field(min_length=1)
     base_url: str = Field(min_length=1)
     api_key: str = Field(min_length=1)
+    headers: tuple[ModelRequestHeader, ...] = ()
     ssl_verify: bool | None = None
     context_window: int | None = Field(default=None, ge=1)
     connect_timeout_seconds: float = Field(
@@ -51,6 +66,9 @@ class ModelEndpointConfig(BaseModel):
         if isinstance(value, str):
             return value.strip()
         return value
+
+    def request_headers(self) -> dict[str, str]:
+        return {header.name: header.value for header in self.headers}
 
 
 class ProviderModelInfo(BaseModel):

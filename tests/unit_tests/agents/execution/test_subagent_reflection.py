@@ -12,7 +12,11 @@ from openai import APIStatusError
 import agent_teams.agents.execution.subagent_reflection as reflection_module
 from agent_teams.agents.execution.message_repository import MessageRepository
 from agent_teams.agents.execution.subagent_reflection import SubagentReflectionService
-from agent_teams.providers.model_config import LlmRetryConfig, ModelEndpointConfig
+from agent_teams.providers.model_config import (
+    LlmRetryConfig,
+    ModelEndpointConfig,
+    ModelRequestHeader,
+)
 from agent_teams.roles.memory_service import RoleMemoryService
 from agent_teams.roles.role_models import RoleDefinition
 from pydantic_ai.messages import ModelRequest, UserPromptPart
@@ -121,3 +125,68 @@ async def test_rewrite_reflection_summary_retries_provider_errors(
     assert summary == "- stable memory"
     assert _FakeAgent.attempts == 3
     assert _FakeAgent.run_calls == 0
+
+
+def test_build_model_passes_request_headers_to_openai_client(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    captured: dict[str, object] = {}
+    sentinel_http_client = object()
+
+    class _FakeAsyncOpenAIClient:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    class _FakeOpenAIProvider:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    service = SubagentReflectionService(
+        config=ModelEndpointConfig(
+            model="gpt-test",
+            base_url="https://example.test/v1",
+            api_key="secret",
+            headers=(
+                ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+                ModelRequestHeader(name="X-Trace-Id", value="trace-123"),
+            ),
+        ),
+        retry_config=LlmRetryConfig(),
+        message_repo=MessageRepository(tmp_path / "reflection_build_model.db"),
+        role_memory_service=cast(RoleMemoryService, _FakeRoleMemoryService()),
+    )
+
+    monkeypatch.setattr(
+        reflection_module,
+        "build_llm_http_client",
+        lambda **_kwargs: sentinel_http_client,
+    )
+    monkeypatch.setattr(reflection_module, "AsyncOpenAI", _FakeAsyncOpenAIClient)
+    monkeypatch.setattr(reflection_module, "OpenAIProvider", _FakeOpenAIProvider)
+    monkeypatch.setattr(
+        reflection_module,
+        "OpenAIChatModel",
+        lambda model_name, provider, profile=None: (
+            captured.update(
+                {
+                    "model_name": model_name,
+                    "provider": provider,
+                    "profile": profile,
+                }
+            )
+            or object()
+        ),
+    )
+
+    _ = service._build_model()
+
+    provider = captured["provider"]
+    assert isinstance(provider, _FakeOpenAIProvider)
+    openai_client = provider.kwargs["openai_client"]
+    assert isinstance(openai_client, _FakeAsyncOpenAIClient)
+    assert openai_client.kwargs["http_client"] is sentinel_http_client
+    assert openai_client.kwargs["default_headers"] == {
+        "Authorization": "Bearer override-token",
+        "X-Trace-Id": "trace-123",
+    }

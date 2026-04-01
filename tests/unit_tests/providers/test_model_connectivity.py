@@ -9,6 +9,7 @@ import pytest
 
 from agent_teams.providers.model_config import (
     ModelEndpointConfig,
+    ModelRequestHeader,
     ProviderType,
     SamplingConfig,
 )
@@ -291,6 +292,35 @@ def test_probe_supports_bigmodel_provider(monkeypatch) -> None:
     assert captured["url"] == "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 
 
+def test_probe_allows_custom_headers_to_override_authorization(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    service = ModelConnectivityProbeService(
+        get_runtime=lambda: _runtime_config(
+            headers=(
+                ModelRequestHeader(name="Authorization", value="Bearer override-token"),
+                ModelRequestHeader(name="X-Trace-Id", value="trace-123"),
+            )
+        )
+    )
+
+    monkeypatch.setattr(
+        "agent_teams.providers.model_connectivity.create_sync_http_client",
+        lambda **kwargs: (
+            captured.update(kwargs)
+            or _FakeHttpClient(
+                captured=captured, response=httpx.Response(200, json={"usage": {}})
+            )
+        ),
+    )
+
+    result = service.probe(ModelConnectivityProbeRequest(profile_name="default"))
+
+    assert result.ok is True
+    headers = cast(dict[str, str], captured["headers"])
+    assert headers["Authorization"] == "Bearer override-token"
+    assert headers["X-Trace-Id"] == "trace-123"
+
+
 def test_discover_models_uses_saved_profile_and_parses_catalog(monkeypatch) -> None:
     captured: dict[str, object] = {}
     service = ModelConnectivityProbeService(get_runtime=lambda: _runtime_config())
@@ -523,12 +553,14 @@ def _runtime_config(
     *,
     profile_name: str = "default",
     default_model_profile: str | None = None,
+    headers: tuple[ModelRequestHeader, ...] = (),
 ) -> RuntimeConfig:
     config = ModelEndpointConfig(
         provider=ProviderType.OPENAI_COMPATIBLE,
         model="saved-model",
         base_url="https://example.test/v1",
         api_key="saved-api-key",
+        headers=headers,
         ssl_verify=True,
         sampling=SamplingConfig(
             temperature=1.0,

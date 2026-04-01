@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+from openai import AsyncOpenAI
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -11,7 +12,11 @@ from agent_teams.agents.execution.recoverable_openai_chat_model import (
     RecoverableOpenAIChatModel as OpenAIChatModel,
 )
 from agent_teams.net.llm_client import build_llm_http_client
-from agent_teams.providers.model_config import DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS
+from agent_teams.providers.model_config import (
+    DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
+    ModelRequestHeader,
+)
+from agent_teams.providers.openai_request_headers import request_headers_to_dict
 from agent_teams.skills.skill_registry import SkillRegistry
 from agent_teams.tools.registry import ToolRegistry
 from agent_teams.tools.runtime import ToolDeps
@@ -28,6 +33,7 @@ def build_coordination_agent(
     model_profile: OpenAIModelProfile | None = None,
     ssl_verify: bool | None = None,
     connect_timeout_seconds: float = DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
+    request_headers: tuple[ModelRequestHeader, ...] = (),
     allowed_mcp_servers: tuple[str, ...] = (),
     allowed_skills: tuple[str, ...] = (),
     tool_registry: ToolRegistry,
@@ -61,13 +67,26 @@ def build_coordination_agent(
         connect_timeout_seconds=connect_timeout_seconds,
         ssl_verify=ssl_verify,
     )
-    model = OpenAIChatModel(
-        model_name,
-        provider=OpenAIProvider(
+    default_headers = request_headers_to_dict(request_headers)
+    provider = (
+        OpenAIProvider(
+            openai_client=AsyncOpenAI(
+                base_url=base_url,
+                api_key=api_key,
+                http_client=llm_http_client,
+                default_headers=default_headers,
+            )
+        )
+        if default_headers
+        else OpenAIProvider(
             base_url=base_url,
             api_key=api_key,
             http_client=llm_http_client,
-        ),
+        )
+    )
+    model = OpenAIChatModel(
+        model_name,
+        provider=provider,
         profile=model_profile,
     )
     agent: Agent[ToolDeps, str] = Agent(

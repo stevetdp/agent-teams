@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
+from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import Agent, ModelRequestNode
 from pydantic_ai.messages import (
@@ -29,6 +30,7 @@ from agent_teams.providers.model_config import LlmRetryConfig, ModelEndpointConf
 from agent_teams.providers.openai_model_profiles import (
     resolve_openai_chat_model_profile,
 )
+from agent_teams.providers.openai_request_headers import request_headers_to_dict
 from agent_teams.roles.memory_models import RoleMemoryRecord
 from agent_teams.roles.memory_service import RoleMemoryService
 from agent_teams.roles.role_models import RoleDefinition
@@ -248,16 +250,30 @@ class SubagentReflectionService:
             base_url=self._config.base_url,
             model_name=self._config.model,
         )
-        return OpenAIChatModel(
-            self._config.model,
-            provider=OpenAIProvider(
+        llm_http_client = build_llm_http_client(
+            connect_timeout_seconds=self._config.connect_timeout_seconds,
+            ssl_verify=self._config.ssl_verify,
+        )
+        default_headers = request_headers_to_dict(self._config.headers)
+        provider = (
+            OpenAIProvider(
+                openai_client=AsyncOpenAI(
+                    base_url=self._config.base_url,
+                    api_key=self._config.api_key,
+                    http_client=llm_http_client,
+                    default_headers=default_headers,
+                )
+            )
+            if default_headers
+            else OpenAIProvider(
                 base_url=self._config.base_url,
                 api_key=self._config.api_key,
-                http_client=build_llm_http_client(
-                    connect_timeout_seconds=self._config.connect_timeout_seconds,
-                    ssl_verify=self._config.ssl_verify,
-                ),
-            ),
+                http_client=llm_http_client,
+            )
+        )
+        return OpenAIChatModel(
+            self._config.model,
+            provider=provider,
             profile=profile,
         )
 
