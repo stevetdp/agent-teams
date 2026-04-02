@@ -126,6 +126,7 @@ def test_kill_process_tree_by_pid_waits_for_posix_exit_before_success(
         runtime_module.os,
         "killpg",
         lambda pid, sig: signals.append(sig),
+        raising=False,
     )
 
     assert kill_process_tree_by_pid(3210) is True
@@ -153,8 +154,9 @@ def test_kill_process_tree_by_pid_requires_posix_exit_after_sigkill(
         runtime_module.os,
         "killpg",
         lambda pid, sig: signals.append(sig),
+        raising=False,
     )
 
     assert kill_process_tree_by_pid(3210) is False
-    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert signals == [signal.SIGTERM, runtime_module._SIGKILL_SIGNAL]
     assert wait_calls == [runtime_module._SIGKILL_GRACE_SECONDS, 2]
